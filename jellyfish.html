@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jellyfish — Point-Lines</title>
+<style>
+  html,body{margin:0;height:100%;background:#02040a;overflow:hidden}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script>
+const TAU = Math.PI * 2;
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+
+let _s = 90817263;
+function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
+const rnd = (a, b) => a + rand() * (b - a);
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const LIGHT = norm([0.3, 0.85, 0.45]);
+
+const PTS = [], FILA = [], WEB = [];
+const bellSamples = [];
+
+function put(arr, p, c, v, seed, tip, phase = 0) {
+  arr.push(p[0], p[1], p[2], c[0], c[1], c[2], v[0], v[1], v[2], seed, tip, phase);
+}
+
+function frame(center, axis) {
+  const Z = norm(axis);
+  let X = cross([0, 0, 1], Z);
+  if (Math.hypot(...X) < 1e-3) X = [1, 0, 0];
+  X = norm(X);
+  const Y = cross(Z, X);
+  return {
+    pt: p => [
+      center[0] + X[0] * p[0] + Y[0] * p[1] + Z[0] * p[2],
+      center[1] + X[1] * p[0] + Y[1] * p[1] + Z[1] * p[2],
+      center[2] + X[2] * p[0] + Y[2] * p[1] + Z[2] * p[2]
+    ],
+    dir: p => [
+      X[0] * p[0] + Y[0] * p[1] + Z[0] * p[2],
+      X[1] * p[0] + Y[1] * p[1] + Z[1] * p[2],
+      X[2] * p[0] + Y[2] * p[1] + Z[2] * p[2]
+    ]
+  };
+}
+
+const PAL = {
+  cyan: [0.08, 0.88, 0.96],
+  indigo: [0.22, 0.16, 0.78],
+  magenta: [0.95, 0.24, 0.68],
+  violet: [0.55, 0.14, 0.92],
+  gold: [1.0, 0.84, 0.35],
+  deepSea: [0.04, 0.18, 0.38]
+};
+
+function addJellyfish(center, axis, R, H, phaseOffset, density = 1.0) {
+  const fr = frame(center, axis);
+  const lobes = 16;
+
+  const nBell = Math.floor(32000 * density);
+  for (let i = 0; i < nBell; i++) {
+    const u = Math.pow(rand(), 0.78);
+    const th = rnd(0, TAU);
+    const scallop = 1 + 0.07 * Math.cos(lobes * th) * smooth(0.55, 1.0, u);
+    const rib = Math.cos(lobes * 0.5 * th);
+
+    const rad = R * Math.sin(u * Math.PI * 0.56) * scallop;
+    const z = H * (Math.cos(u * Math.PI * 0.56) - 0.18);
+
+    const pLoc = [rad * Math.cos(th), rad * Math.sin(th), z];
+    const W = fr.pt(pLoc);
+
+    const nLoc = norm([Math.cos(th) * Math.sin(u * 1.4), Math.sin(th) * Math.sin(u * 1.4), Math.cos(u * 1.4)]);
+    const n = fr.dir(nLoc);
+
+    let c = mix3(PAL.gold, PAL.magenta, smooth(0.0, 0.32, u));
+    c = mix3(c, PAL.indigo, smooth(0.28, 0.72, u));
+    c = mix3(c, PAL.cyan, smooth(0.68, 1.0, u));
+
+    if (rib > 0.82 && u > 0.12) {
+      c = mix3(c, PAL.cyan, 0.75);
+    }
+    if (u > 0.92 && Math.cos(lobes * th) > 0.7) {
+      c = mix3(c, [1, 1, 1], 0.8);
+    }
+
+    const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+    const rimGlow = Math.pow(1 - Math.abs(n[2]), 1.8);
+    let sh = (0.35 + 0.65 * diff + 0.55 * rimGlow) * rnd(0.85, 1.2);
+    if (rand() < 0.03) sh *= 1.6;
+
+    const pulseAmt = smooth(0.2, 1.0, u) * 0.22 * R;
+    const vPulse = fr.dir([Math.cos(th) * pulseAmt, Math.sin(th) * pulseAmt, -0.08 * H * u]);
+
+    put(PTS, W, c.map(x => Math.min(1, x * sh)), vPulse, rand(), 1.0, phaseOffset);
+    if (i % 18 === 0) bellSamples.push({ p: W, ph: phaseOffset });
+  }
+
+  const nCilia = Math.floor(1400 * density);
+  for (let i = 0; i < nCilia; i++) {
+    const th = rnd(0, TAU);
+    const u = rnd(0.94, 1.0);
+    const scallop = 1 + 0.07 * Math.cos(lobes * th);
+    const rad = R * Math.sin(u * Math.PI * 0.56) * scallop;
+    const z = H * (Math.cos(u * Math.PI * 0.56) - 0.18);
+
+    const W = fr.pt([rad * Math.cos(th), rad * Math.sin(th), z]);
+    const len = H * rnd(0.12, 0.32);
+    const d = fr.dir(norm([Math.cos(th) * 0.35 + rnd(-0.2, 0.2), Math.sin(th) * 0.35 + rnd(-0.2, 0.2), -1.0])).map(x => x * len);
+    const seed = rand();
+
+    put(FILA, W, PAL.cyan, d, seed, 0, phaseOffset);
+    put(FILA, W, PAL.magenta, d, seed, 1, phaseOffset);
+  }
+
+  for (let a = 0; a < 4; a++) {
+    const baseTh = a * (TAU / 4) + rnd(-0.2, 0.2);
+    const armLen = H * rnd(2.2, 2.9);
+    const nArm = Math.floor(4200 * density);
+    for (let i = 0; i < nArm; i++) {
+      const t = Math.pow(rand(), 0.85);
+      const ribbon = rnd(-1, 1);
+      const twist = t * 5.5 + baseTh;
+      const ruffle = Math.sin(t * 26 + ribbon * 2.5) * 0.14 * R * (1 - t * 0.5);
+      const width = R * 0.26 * (1 - t * 0.72);
+
+      const cx = Math.cos(baseTh + Math.sin(t * 3) * 0.25) * R * 0.22 * (1 - t * 0.4);
+      const cy = Math.sin(baseTh + Math.sin(t * 3) * 0.25) * R * 0.22 * (1 - t * 0.4);
+      const px = cx + Math.cos(twist) * (ribbon * width + ruffle);
+      const py = cy + Math.sin(twist) * (ribbon * width + ruffle);
+      const pz = -t * armLen;
+
+      const W = fr.pt([px, py, pz]);
+      let c = mix3(PAL.gold, PAL.magenta, smooth(0.0, 0.45, t));
+      c = mix3(c, PAL.violet, smooth(0.45, 0.9, t));
+      if (Math.abs(ribbon) > 0.78) c = mix3(c, PAL.cyan, 0.85);
+
+      const sh = rnd(0.65, 1.25);
+      const sway = fr.dir([Math.cos(t * 4) * 0.15 * t, Math.sin(t * 4) * 0.15 * t, 0.06 * H]);
+      put(PTS, W, c.map(x => Math.min(1, x * sh)), sway, rand(), t, phaseOffset);
+    }
+  }
+
+  const nTentacles = 20;
+  for (let k = 0; k < nTentacles; k++) {
+    const th = (k / nTentacles) * TAU + rnd(-0.1, 0.1);
+    const tLen = H * rnd(2.8, 4.2);
+    const rad0 = R * 0.88;
+    const ptsPerTentacle = Math.floor(320 * density);
+    for (let i = 0; i < ptsPerTentacle; i++) {
+      const t = i / ptsPerTentacle;
+      const waveX = Math.sin(t * 7 + k) * 0.22 * R * t;
+      const waveY = Math.cos(t * 6 + k * 1.3) * 0.22 * R * t;
+      const px = Math.cos(th) * (rad0 * (1 - t * 0.25)) + waveX;
+      const py = Math.sin(th) * (rad0 * (1 - t * 0.25)) + waveY;
+      const pz = -H * 0.15 - t * tLen;
+
+      const W = fr.pt([px, py, pz]);
+      const c = mix3(PAL.cyan, PAL.magenta, (Math.sin(t * 18 + k) * 0.5 + 0.5));
+      const v = fr.dir([Math.cos(th) * 0.12, Math.sin(th) * 0.12, 0.05]);
+      put(PTS, W, c.map(x => x * (1 - t * 0.45)), v, rand(), t, phaseOffset);
+    }
+  }
+}
+
+function buildAbyss() {
+  addJellyfish([-0.15, 0.55, 0.1], [0.18, 0.96, 0.2], 1.15, 1.05, 0.0, 1.15);
+  addJellyfish([1.25, -0.35, -0.35], [-0.28, 0.92, 0.25], 0.65, 0.62, 2.1, 0.75);
+  addJellyfish([-1.35, -0.65, -0.25], [0.32, 0.91, 0.22], 0.55, 0.52, 4.2, 0.65);
+
+  let made = 0, guard = 0;
+  while (made < 4500 && guard++ < 150000) {
+    const a = bellSamples[rand() * bellSamples.length | 0];
+    const b = bellSamples[rand() * bellSamples.length | 0];
+    if (a.ph !== b.ph) continue;
+    const d = Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1], a.p[2] - b.p[2]);
+    if (d < 0.18 || d > 0.75) continue;
+    const col = mix3(PAL.indigo, PAL.cyan, rand());
+    put(WEB, a.p, col, [0, 0, 0], rand(), 0, a.ph);
+    put(WEB, b.p, col, [0, 0, 0], rand(), 0, b.ph);
+    made++;
+  }
+
+  for (let i = 0; i < 4500; i++) {
+    const p = [rnd(-3.5, 3.5), rnd(-3.0, 3.0), rnd(-2.5, 2.5)];
+    const c = rand() < 0.6 ? PAL.cyan : PAL.magenta;
+    const sh = rnd(0.25, 0.95);
+    put(PTS, p, c.map(x => x * sh), [0, 0.08, 0], rand(), 0.5, rnd(0, TAU));
+  }
+}
+buildAbyss();
+
+const VS = `
+attribute vec3 aPos, aCol, aVec;
+attribute vec3 aMeta;
+uniform mat3 uR;
+uniform float uT, uF, uAsp, uPs, uAlpha, uBias;
+varying vec4 vC;
+
+vec3 currentField(vec3 p, float t){
+  return vec3(
+    sin(p.y * 1.6 + t * 0.6) + 0.5 * cos(p.z * 2.4 + t * 0.4),
+    cos(p.x * 1.5 + t * 0.5) + 0.5 * sin(p.z * 2.1 - t * 0.35),
+    sin(p.x * 2.0 + p.y * 1.4 + t * 0.45)
+  );
+}
+
+void main(){
+  float seed = aMeta.x;
+  float tip = aMeta.y;
+  float ph = aMeta.z;
+
+  float cycle = uT * 1.65 + ph;
+  float pulse = sin(cycle) + 0.35 * sin(cycle * 2.0);
+
+  vec3 p = aPos;
+  p += aVec * pulse * tip;
+  p.y += sin(cycle - 0.6) * 0.07;
+
+  p += 0.055 * currentField(p * 1.2, uT);
+  p += 0.004 * vec3(sin(uT * 2.5 + seed * 80.0), cos(uT * 2.1 + seed * 65.0), sin(uT * 1.9 + seed * 50.0));
+
+  vec3 q = uR * p;
+  float w = 6.2 - q.z;
+  gl_Position = vec4(q.x * uF / uAsp, (q.y + 0.1) * uF, (-q.z * 0.15 - uBias) * w, w);
+  gl_PointSize = uPs * 6.0 / w;
+
+  float twinkle = 0.85 + 0.25 * sin(uT * 3.0 + seed * 50.0);
+  vC = vec4(aCol * twinkle, uAlpha * (1.0 - 0.35 * tip));
+}`;
+
+const FS = `
+precision mediump float;
+varying vec4 vC;
+void main(){
+  gl_FragColor = vC;
+}`;
+
+function sh(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const loc = {};
+for (const n of ['aPos', 'aCol', 'aVec', 'aMeta']) loc[n] = gl.getAttribLocation(prog, n);
+const U = {};
+for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias']) U[n] = gl.getUniformLocation(prog, n);
+
+function buf(arr) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+  return { b, n: arr.length / 12 };
+}
+
+const B = { pts: buf(PTS), fila: buf(FILA), web: buf(WEB) };
+
+function bind(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.b);
+  const S = 48;
+  gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, S, 0);
+  gl.enableVertexAttribArray(loc.aCol); gl.vertexAttribPointer(loc.aCol, 3, gl.FLOAT, false, S, 12);
+  gl.enableVertexAttribArray(loc.aVec); gl.vertexAttribPointer(loc.aVec, 3, gl.FLOAT, false, S, 24);
+  gl.enableVertexAttribArray(loc.aMeta); gl.vertexAttribPointer(loc.aMeta, 3, gl.FLOAT, false, S, 36);
+}
+
+let W, H, DPR;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  gl.viewport(0, 0, cv.width, cv.height);
+}
+addEventListener('resize', resize);
+resize();
+
+const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
+addEventListener('pointermove', e => {
+  mouse.tx = e.clientX / W * 2 - 1;
+  mouse.ty = e.clientY / H * 2 - 1;
+});
+
+let paused = false, t = 0, last = performance.now();
+addEventListener('keydown', e => {
+  if (e.key === ' ') { paused = !paused; e.preventDefault(); }
+});
+
+function frameLoop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!paused) t += dt;
+
+  mouse.x += (mouse.tx - mouse.x) * 0.05;
+  mouse.y += (mouse.ty - mouse.y) * 0.05;
+
+  const ay = Math.sin(t * 0.2) * 0.14 + mouse.x * 0.35;
+  const ax = Math.sin(t * 0.15 + 1) * 0.06 + mouse.y * 0.2;
+  const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+  const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
+  const asp = cv.width / cv.height;
+
+  gl.depthMask(true);
+  gl.clearColor(0.008, 0.015, 0.038, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+
+  gl.uniformMatrix3fv(U.uR, false, R);
+  gl.uniform1f(U.uT, t);
+  gl.uniform1f(U.uAsp, asp);
+  gl.uniform1f(U.uF, Math.min(6 / 2.2, 6 * asp / 1.9));
+  gl.uniform1f(U.uPs, Math.max(1.5, Math.min(cv.height, cv.width * 1.2) / 900 * 2.4));
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.depthMask(false);
+
+  gl.uniform1f(U.uAlpha, 0.85);
+  gl.uniform1f(U.uBias, 0);
+  bind(B.pts);
+  gl.drawArrays(gl.POINTS, 0, B.pts.n);
+
+  gl.uniform1f(U.uAlpha, 0.14);
+  bind(B.web);
+  gl.drawArrays(gl.LINES, 0, B.web.n);
+
+  gl.uniform1f(U.uAlpha, 0.45);
+  gl.uniform1f(U.uBias, 0.003);
+  bind(B.fila);
+  gl.drawArrays(gl.LINES, 0, B.fila.n);
+
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+</script>
+</body>
+</html>
